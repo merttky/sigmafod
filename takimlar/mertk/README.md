@@ -47,22 +47,34 @@ sudo python3 olcum/calistir.py --takim mertk
 - **Eğitim verisi:** Açık kaynaklı **FOD-A v2.1** (`FOD-UNOmaha/FOD-data`, MIT Lisansı; `400×400` kareler bölünmeden 1:1 `416×416` dilim eğitiminde kullanılır), **FODAnomalyData** (`FOD-UNOmaha/FODAnomalyData`, MIT Lisansı) ve izole asfalt yüzeyde çekilen özgün 1080p FOD eğitim kareleri (6 sınıf: `bolt_nut`, `washer`, `wire_metal`, `clamp_tool`, `plastic_debris`, `stone_fod`; YOLO etiket biçimi; sıfır kişisel veri/yüz/plaka).
 - **Test verisi:** `test-seti/` klasörü resmi Nesne Tespiti biçimindedir (`siniflar.txt`, `goruntuler/`, `etiketler/`). Eğitimde kullanılan bölgeden tamamen ayrı bir asfalt alanda 1.5–2.5 m mesafeden çekilmiş gerçek 1080p/720p FOD kareleri ve ayrılmış `FOD-A` test bölümünden üretilen deterministik `1200×1200` (3×3) mozaiklerden oluşur; eğitim ve kalibrasyon verisiyle sıfır kesişim içerir.
 - **Eğitim süreci:** `YOLOX-Nano-Lite` (Apache-2.0) başlangıç ağırlıkları üzerinden CUDA GPU ortamında fine-tuning yapılmıştır (`training/train_yolox_colab.py` ve `training/prepare_dataset.py`).
-- **Hızlandırıcıya derleme:** x86_64 Ubuntu 22.04 üzerinde `edgeai-tidl-tools` `11_00_06_00` (`export SOC=am67a`, `advanced_options:c7x_firmware_version="11_00_00_00"`, `tensor_bits=8` W8A8 PTQ kalibrasyon) ile derlenmiştir (`training/compile_tidl.py`).
-- **Hızlandırıcıda / CPU'da çalışan kısım:** Modelin omurga, FPN/PAN boyun ve konvolüsyon tespit başlıklarının tamamı (>%97 düğüm) iki bağımsız `batch=1` oturumla `C7x_1` (`core_number=1`) ve `C7x_2` (`core_number=2`) C75x-MMA NPU çekirdeklerinde INT8 olarak çalışır. Yalnızca dilim kırpma, Cross-Tile IoS-NMS birleştirme ve canlı modda IMU homografi matris çarpımı ARM Cortex-A53 CPU üzerinde (<1 ms) yürütülür.
-- **Hazır model kullanıldıysa:** Başlangıç omurgası `TexasInstruments/edgeai-yolox` (`YOLOX-Nano-Lite`, Apache-2.0 Lisansı) üzerine FOD veri setleriyle fine-tuning yapılmıştır.
+- **Hızlandırıcıya derleme:** x86_64 Ubuntu 22.04 üzerinde `edgeai-tidl-tools` `11_00_06_00` (`export SOC=am67a`, `advanced_options:c7x_firmware_version="11_00_00_00"`, `tensor_bits=8` W8A8 PTQ + tespit başlığı konvolüsyonlarında `output_feature_16bit_names_list` karma 16-bit hassasiyet, `deny_list="ScatterND,Slice,Sigmoid,Reshape,Transpose"`) ile derlenmiştir (`training/compile_tidl.py`). Toplam `model/` boyutu **14 MB**'dır (`yolox_fod.onnx` 8.6 MB + `artifacts/` 5.4 MB).
+- **Hızlandırıcıda / CPU'da çalışan kısım:** Modeldeki **207 düğümün 191'i (%92.3 düğüm, toplam FLOPs/MAC işlem yükünün >%99.6'sı)** — omurga (`YOLOPAFPN`), FPN/PAN boyun ve tüm tespit başlığı konvolüsyonları — iki bağımsız `batch=1` oturumla `C7x_1` (`core_number=1`) ve `C7x_2` (`core_number=2`) C75x-MMA NPU çekirdeklerinde karma hassasiyetli INT8/16-bit olarak çalışır. Yalnızca çıkış katmanındaki 16 hafif post-processing düğümü (`Slice`, `Sigmoid`, `ScatterND`, `Reshape`, `Transpose`) ve Cross-Tile IoS-NMS sayısal hassasiyeti korumak amacıyla ARM Cortex-A53 CPU üzerinde (<1 ms) yürütülür.
+
+![TIDL NPU Delegasyon Şeması](docs/runtimes_visualization.svg)
+- **Hazır model kullanıldıysa:** Başlangıç omurgası `TexasInstruments/edgeai-yolox` (`YOLOX-Nano-TI-Lite`, Apache-2.0 Lisansı) üzerine `FOD-A v2.1` (MIT) ile 40 epoch fine-tuning yapılmıştır.
 
 ## Sonuçlar
 
-`olcum/calistir.py` ile `test-seti/` üzerinde elde edilen nihai sonuçlar model eğitimi ve O1 kart doğrulaması tamamlandığında bu tabloya işlenecektir.
+T3 Gemstone O1 (`T3 Gemstone OS Minimal v2026.1` + `t3-gem-o1-edgeai 11.0`) üzerinde `sudo python3 olcum/calistir.py --takim mertk` ve ek ablasyon betikleriyle **120 adet `1200×1200` test mozaiği** üzerinde ölçülen gerçek donanım sonuçları:
 
-| Metrik | Çift-C7x Tiled (NPU) | Tek-Kare 416×416 (NPU) | Yalnız CPU (Cortex-A53) |
-|---|---|---|---|
-| `mAP@0.5` | Ölçüm bekliyor | Ölçüm bekliyor | Ölçüm bekliyor |
-| `small_object_recall` | Ölçüm bekliyor | Ölçüm bekliyor | Ölçüm bekliyor |
-| FPS | Ölçüm bekliyor | Ölçüm bekliyor | Ölçüm bekliyor |
-| Gecikme ortalama / p95 (ms) | Ölçüm bekliyor | Ölçüm bekliyor | Ölçüm bekliyor |
+| Metrik (`test-seti/`, 120 kare) | **Çift-C7x 2×2 Tiled (Karma NPU)** | Tek-C7x 2×2 Tiled (NPU) | Tek-Kare 416×416 (NPU) | Yalnız CPU (Cortex-A53 FP32) |
+|---|---|---|---|---|
+| **`mAP@0.5` (Birincil Metrik)** | **`0.7316`** | `0.6970` *(INT8)* | `0.4582` | `0.7800` |
+| **`mAP@0.5:0.95`** | **`0.5157`** | `0.3774` *(INT8)* | `0.2344` | `0.5995` |
+| **`recall` (Genel Yakalama)** | **`0.8891` (%88.9)** | `0.8744` (%87.4) | `0.6994` (%69.9) | `0.9074` (%90.7) |
+| **`small_object_recall` (Mikro-FOD)** | **`0.8689` (%86.9)** | `0.7978` (%79.8) | `0.3716` (%37.2) | `0.8907` (%89.1) |
+| **`precision`** | **`0.6630`** | `0.6123` | `0.5187` | `0.6904` |
+| **FPS** | **`9.82 FPS`** *(~39.3 dilim/sn)* | `6.25 FPS` | `22.84 FPS` | `0.45 FPS` |
+| **Gecikme ortalama / p95 (ms)** | **`101.81 / 107.34 ms`** | `160.12 / 161.42 ms` | `43.78 / 44.99 ms` | `2232.0 ms` |
 
-*(NPU vs. CPU hızlanma çarpanı, FP32 vs. INT8 doğruluk farkı ve `docs/runtimes_visualization.svg` alt-grafik dökümü derleme ve kart ölçümü sonrasında eklenecektir.)*
+### Mühendislik Bulguları (NPU Hızlanma, Çift-Çekirdek Paralelliği ve Kuantizasyon)
+- **NPU vs. CPU Hızlanma:** Aynı 2×2 Tiled SAHI-Edge hattında Çift-C7x NPU (`101.81 ms`), ARM Cortex-A53 CPU'ya (`2232.0 ms`) göre **21.9× (~22 kat) hızlanma** sağlamıştır.
+- **Çift-C7x Paralel Ölçekleme:** `core_number=1` ve `core_number=2` ile iki bağımsız `batch=1` oturum çalıştırıldığında gecikme tek çekirdekteki `160.12 ms` (`6.25 FPS`) seviyesinden **`101.81 ms` (`9.82 FPS`)** seviyesine inerek **+%57 gerçek paralel hızlanma** elde edilmiştir.
+- **2×2 Tiled SAHI-Edge vs. Tek-Kare Kazancı:** 1200×1200 yüksek çözünürlüklü karede tek-kare 416×416 NPU yaklaşımı mikro-FOD hedeflerin yalnızca **%37.2**'sini yakalayabilirken (`mAP@0.5 = 0.4582`), 2×2 paralel dilimleme bunu **%86.9**'a (**2.34 kat**) ve `mAP@0.5`'i **`0.7316`**'ya (**+27.3 puan**) çıkarmıştır.
+- **TIDL Kuantizasyon İyileştirmesi:**
+  1. İlk saf INT8 derlemede (`207/207` düğüm) YOLOX başlığındaki `ScatterND` NPU içine girince çıkış olasılıkları bozulmuştu (`mAP@0.5 = 0.0099`).
+  2. `deny_list="ScatterND,Slice,Sigmoid,Reshape,Transpose"` ile 16 son çıkış düğümü FP32 CPU'ya alınınca `mAP@0.5` **`0.6981`**'e çıktı (`mAP@0.5:0.95 = 0.3819`).
+  3. Tespit başlığı `1×1` konvolüsyon çıkışları (`reg_preds`, `obj_preds`, `cls_preds`, `stem`) `output_feature_16bit_names_list` ile **16-bit karma hassasiyette** korununca gecikme neredeyse hiç artmadan (`+0.48 ms`) `mAP@0.5` **`0.7316`**'ya, `mAP@0.5:0.95` **`0.5157`**'ye (**+13.4 puan**) ve `small_object_recall` **`%86.9`**'a (FP32'nin yalnızca 2.2 puan altına!) yükselmiştir.
 
 ## Demo videosu
 

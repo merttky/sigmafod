@@ -6,13 +6,54 @@ Egilim-Kompanzasyonlu Yer Homografisi (X_cm, Y_cm) ve Kart Ustu GREEN/RED LED Ko
 
 from __future__ import annotations
 
+import array
+import ctypes
 import math
 import os
 import struct
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
+
+
+class _LinuxSpiDev:
+    """Harici spidev pip paketi gerektirmeyen saf Python Linux /dev/spidev ioctl surucusu."""
+
+    SPI_IOC_WR_MODE = 0x40016B01
+    SPI_IOC_WR_BITS_PER_WORD = 0x40016B03
+    SPI_IOC_WR_MAX_SPEED_HZ = 0x40046B04
+    SPI_IOC_MESSAGE_1 = 0x40206B00  # sizeof(spi_ioc_transfer) == 32 on 64-bit Linux
+
+    def __init__(self, dev_path: str, speed_hz: int = 1_000_000, mode: int = 0) -> None:
+        import fcntl
+
+        self._fcntl = fcntl
+        self._fd = os.open(dev_path, os.O_RDWR)
+        self._speed_hz = speed_hz
+        fcntl.ioctl(self._fd, self.SPI_IOC_WR_MODE, struct.pack("B", mode))
+        fcntl.ioctl(self._fd, self.SPI_IOC_WR_BITS_PER_WORD, struct.pack("B", 8))
+        fcntl.ioctl(self._fd, self.SPI_IOC_WR_MAX_SPEED_HZ, struct.pack("I", speed_hz))
+
+    def xfer2(self, tx_bytes: List[int]) -> List[int]:
+        tx_buf = array.array("B", tx_bytes)
+        rx_buf = array.array("B", [0] * len(tx_bytes))
+        tx_ptr, _ = tx_buf.buffer_info()
+        rx_ptr, _ = rx_buf.buffer_info()
+        # struct spi_ioc_transfer (32 bytes): tx_buf(Q), rx_buf(Q), len(I), speed_hz(I),
+        # delay_usecs(H), bits_per_word(B), cs_change(B), tx_nbits(B), rx_nbits(B), word_delay(B), pad(B)
+        tr = struct.pack(
+            "QQIIHBBBBBB",
+            tx_ptr, rx_ptr, len(tx_bytes), self._speed_hz, 0, 8, 0, 0, 0, 0, 0
+        )
+        self._fcntl.ioctl(self._fd, self.SPI_IOC_MESSAGE_1, tr)
+        return list(rx_buf)
+
+    def close(self) -> None:
+        try:
+            os.close(self._fd)
+        except OSError:
+            pass
 
 
 @dataclass
@@ -77,14 +118,19 @@ class ICM20948Reader:
         self._roll = 0.0
         self._last_t = time.monotonic()
 
-        if os.path.exists(f"/dev/spidev{bus}.{device}"):
+        dev_path = f"/dev/spidev{bus}.{device}"
+        if os.path.exists(dev_path):
             try:
-                import spidev  # type: ignore
+                try:
+                    import spidev  # type: ignore
 
-                spi = spidev.SpiDev()
-                spi.open(bus, device)
-                spi.max_speed_hz = 1_000_000
-                spi.mode = 0
+                    spi = spidev.SpiDev()
+                    spi.open(bus, device)
+                    spi.max_speed_hz = 1_000_000
+                    spi.mode = 0
+                except ImportError:
+                    spi = _LinuxSpiDev(dev_path, speed_hz=1_000_000, mode=0)
+
                 # Bank 0 sec ve uyku modundan cikar (PWR_MGMT_1 = 0x01)
                 spi.xfer2([self.REG_BANK_SEL & 0x7F, 0x00])
                 spi.xfer2([self.REG_PWR_MGMT_1 & 0x7F, 0x01])
