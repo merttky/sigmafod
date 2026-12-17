@@ -131,10 +131,12 @@ def main() -> None:
     for split in ("train", "val"):
         img_src = args.yolo_root / split / "images"
         lbl_src = args.yolo_root / split / "labels"
-        # YOLOX CocoDataset varsayilan olarak data_dir/<train_name> icinde goruntuleri arar
-        link_dst = args.out / split
-        link_dst.parent.mkdir(parents=True, exist_ok=True)
-        if not link_dst.exists():
+        # edgeai-yolox COCODataset train2017/val2017 dizin isimlerini arar
+        for alias in (split, f"{split}2017"):
+            link_dst = args.out / alias
+            link_dst.parent.mkdir(parents=True, exist_ok=True)
+            if link_dst.is_symlink() or link_dst.exists():
+                link_dst.unlink()
             link_dst.symlink_to(img_src.resolve())
         yolo_split_to_coco_json(
             img_src, lbl_src, args.out / "annotations" / f"instances_{split}.json"

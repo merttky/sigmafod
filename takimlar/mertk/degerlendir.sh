@@ -13,4 +13,5 @@ python3 "$TAKIM_DIZINI/src/eval_fod.py" \
   --model-dir "$TAKIM_DIZINI/model" \
   --sonuc "$CIKTI_DIZINI/sonuc.json" \
   --provider tidl \
-  --overlap 0.20
+  --overlap 0.20 \
+  --conf 0.05
