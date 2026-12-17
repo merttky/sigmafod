@@ -8,7 +8,11 @@ USB 3.0 1080p UVC Kamera + Cift-C7x Paralel Tiled NPU + Yerlesik ICM-20948 IMU H
 from __future__ import annotations
 
 import argparse
+import http.server
 import os
+import socket
+import socketserver
+import threading
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -18,6 +22,103 @@ import numpy as np
 
 from imu_homography import BoardLedController, ICM20948Reader, project_pixel_to_ground_cm
 from tiled_infer import Detection, DualC7xTiledDetector
+
+
+class _MjpegStreamServer:
+    """Harici paket gerektirmeyen yerel ag MJPEG canli ekran yayini (MacBook/telefon tarayicisi icin)."""
+
+    def __init__(self, port: int = 8080) -> None:
+        self.port = port
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._jpeg: Optional[bytes] = None
+        self._server: Optional[socketserver.ThreadingTCPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def update(self, frame_bgr: np.ndarray, quality: int = 78) -> None:
+        h, w = frame_bgr.shape[:2]
+        if w > 1280:
+            scale = 1280.0 / w
+            stream_img = cv2.resize(frame_bgr, (1280, int(h * scale)), interpolation=cv2.INTER_LINEAR)
+        else:
+            stream_img = frame_bgr
+        ok, buf = cv2.imencode(".jpg", stream_img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+        if not ok:
+            return
+        with self._cond:
+            self._jpeg = buf.tobytes()
+            self._cond.notify_all()
+
+    def start(self) -> None:
+        parent = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path in ("/", "/index.html"):
+                    html = (
+                        "<!doctype html><html><head><meta charset='utf-8'>"
+                        "<title>SigmaFOD-TileNPU Canli</title>"
+                        "<style>html,body{margin:0;height:100%;background:#0b0e14;display:flex;"
+                        "align-items:center;justify-content:center;overflow:hidden;}"
+                        "img{max-width:100vw;max-height:100vh;object-fit:contain;}</style>"
+                        "</head><body><img src='/stream.mjpg'></body></html>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(html)))
+                    self.end_headers()
+                    self.wfile.write(html)
+                elif self.path == "/stream.mjpg":
+                    self.send_response(200)
+                    self.send_header("Age", "0")
+                    self.send_header("Cache-Control", "no-cache, private")
+                    self.send_header("Pragma", "no-cache")
+                    self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=FRAME")
+                    self.end_headers()
+                    try:
+                        while True:
+                            with parent._cond:
+                                parent._cond.wait(timeout=1.0)
+                                data = parent._jpeg
+                            if not data:
+                                continue
+                            self.wfile.write(b"--FRAME\r\n")
+                            self.send_header("Content-Type", "image/jpeg")
+                            self.send_header("Content-Length", str(len(data)))
+                            self.end_headers()
+                            self.wfile.write(data)
+                            self.wfile.write(b"\r\n")
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+                else:
+                    self.send_error(404)
+
+        class ReusableTCPServer(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        self._server = ReusableTCPServer(("0.0.0.0", self.port), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+        ip = "127.0.0.1"
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+        except OSError:
+            pass
+        print(f"[SigmaFOD-TileNPU] Canli MJPEG ekran yayini hazir -> http://{ip}:{self.port}")
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
 
 
 def load_class_names(model_dir: Path) -> List[str]:
@@ -110,7 +211,8 @@ def main() -> None:
     parser.add_argument("--mount-pitch-deg", type=float, default=45.0)
     parser.add_argument("--conf", type=float, default=0.30)
     parser.add_argument("--provider", choices=["tidl", "cpu"], default="tidl")
-    parser.add_argument("--output-mode", choices=["fb0", "window", "none"], default="fb0")
+    parser.add_argument("--output-mode", choices=["mjpeg", "fb0", "window", "none"], default="mjpeg")
+    parser.add_argument("--port", type=int, default=8080, help="MJPEG canli ekran portu")
     args = parser.parse_args()
 
     onnx_candidates = sorted(args.model_dir.glob("*.onnx"))
@@ -136,7 +238,12 @@ def main() -> None:
     if not cap.isOpened():
         raise RuntimeError(f"USB kamera acilamadi: /dev/video{args.camera}")
 
-    ema_fps = 30.0
+    mjpeg_srv: Optional[_MjpegStreamServer] = None
+    if args.output_mode == "mjpeg":
+        mjpeg_srv = _MjpegStreamServer(port=args.port)
+        mjpeg_srv.start()
+
+    ema_fps = 10.0
     print("[SigmaFOD-TileNPU] Canli akis basladi. Cikmak icin Ctrl+C.")
     try:
         while True:
@@ -165,7 +272,9 @@ def main() -> None:
                 imu_state.hardware_active,
             )
 
-            if args.output_mode == "fb0":
+            if args.output_mode == "mjpeg" and mjpeg_srv is not None:
+                mjpeg_srv.update(hud)
+            elif args.output_mode == "fb0":
                 write_framebuffer(hud, "/dev/fb0")
             elif args.output_mode == "window":
                 cv2.imshow("SigmaFOD-TileNPU", hud)
@@ -174,6 +283,8 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if mjpeg_srv is not None:
+            mjpeg_srv.stop()
         leds.set_fod_alarm(False)
         cap.release()
         imu.close()
