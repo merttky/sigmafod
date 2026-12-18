@@ -152,6 +152,36 @@ def write_framebuffer(frame_bgr: np.ndarray, fb_path: str = "/dev/fb0") -> bool:
         return False
 
 
+def dedup_class_agnostic(
+    dets: List[Detection], iou_thresh: float = 0.40, ios_thresh: float = 0.60
+) -> List[Detection]:
+    """Canli HUD icin siniftan bagimsiz tekil kutu filtresi (her fiziksel cisimde en yuksek skorlu tek kutu)."""
+    if len(dets) <= 1:
+        return dets
+    ordered = sorted(dets, key=lambda d: d.score, reverse=True)
+    kept: List[Detection] = []
+    for cand in ordered:
+        c_area = max(0.0, cand.x2 - cand.x1) * max(0.0, cand.y2 - cand.y1)
+        duplicate = False
+        for k in kept:
+            xx1 = max(cand.x1, k.x1)
+            yy1 = max(cand.y1, k.y1)
+            xx2 = min(cand.x2, k.x2)
+            yy2 = min(cand.y2, k.y2)
+            inter = max(0.0, xx2 - xx1) * max(0.0, yy2 - yy1)
+            if inter <= 0.0:
+                continue
+            k_area = max(0.0, k.x2 - k.x1) * max(0.0, k.y2 - k.y1)
+            iou = inter / (c_area + k_area - inter + 1e-6)
+            ios = inter / (min(c_area, k_area) + 1e-6)
+            if iou >= iou_thresh or ios >= ios_thresh:
+                duplicate = True
+                break
+        if not duplicate:
+            kept.append(cand)
+    return kept
+
+
 def draw_hud(
     frame: np.ndarray,
     dets: List[Detection],
@@ -253,7 +283,7 @@ def main() -> None:
 
             imu_state = imu.read()
             t0 = time.perf_counter()
-            dets = detector.detect_tiled(frame)
+            dets = dedup_class_agnostic(detector.detect_tiled(frame))
             infer_ms = (time.perf_counter() - t0) * 1000.0
             inst_fps = 1000.0 / max(infer_ms, 1e-3)
             ema_fps = 0.85 * ema_fps + 0.15 * inst_fps
