@@ -167,20 +167,20 @@ def draw_hud(
     h, w = frame.shape[:2]
     fod_count = len(dets)
 
-    # Ust durum cubugu
+    # Ust durum cubugu (2 satir: 720p/1080p tum cozunurluklerde sifir cakisma)
     banner_color = (20, 20, 180) if fod_count > 0 else (20, 130, 30)
-    cv2.rectangle(frame, (0, 0), (w, 64), (15, 18, 24), -1)
-    cv2.rectangle(frame, (0, 60), (w, 64), banner_color, -1)
+    cv2.rectangle(frame, (0, 0), (w, 82), (15, 18, 24), -1)
+    cv2.rectangle(frame, (0, 78), (w, 82), banner_color, -1)
 
     status_txt = f"FOD ALARM: {fod_count} CISIM" if fod_count > 0 else "PIST TEMIZ"
-    cv2.putText(frame, f"SigmaFOD-TileNPU | {status_txt}", (16, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (255, 255, 255), 2)
+    cv2.putText(frame, f"SigmaFOD-TileNPU | {status_txt}", (14, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
 
     imu_tag = "ICM-20948" if imu_hw else "IMU-SIM"
     tele = f"Dual-C7x: {fps:4.1f} FPS ({infer_ms:4.1f} ms) | {imu_tag} P:{pitch_deg:+4.1f} R:{roll_deg:+4.1f}"
-    cv2.putText(frame, tele, (w - 760, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (200, 235, 255), 2)
+    cv2.putText(frame, tele, (14, 66), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (200, 235, 255), 2)
 
     if blur_risk:
-        cv2.putText(frame, "UYARI: YUKSEK SARSINTI", (16, 102), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (0, 215, 255), 2)
+        cv2.putText(frame, "UYARI: YUKSEK SARSINTI", (14, 114), cv2.FONT_HERSHEY_SIMPLEX, 0.80, (0, 215, 255), 2)
 
     # Tespit kutulari ve IMU homografi (X_cm, Y_cm) etiketleri
     for d in dets:

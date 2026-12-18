@@ -164,7 +164,8 @@ class ICM20948Reader:
             gx, gy, gz = gx_raw / 131.0, gy_raw / 131.0, gz_raw / 131.0
 
             acc_pitch = math.degrees(math.atan2(-ax, math.sqrt(ay * ay + az * az) + 1e-6))
-            acc_roll = math.degrees(math.atan2(ay, az + 1e-6))
+            # Kart duz/ters durusunda ±180 sarilmasini onlemek icin |az| kullan
+            acc_roll = math.degrees(math.atan2(ay, abs(az) + 1e-6))
 
             # Tamamlayici filtre (Complementary Filter)
             alpha = 0.92
